@@ -259,7 +259,7 @@ export async function runClosingReminder(options: {
           const messages = await prisma.pageMessage.findMany({
             where: { conversationId: cand.conversationId },
             orderBy: { sentAt: "desc" },
-            take: 4,
+            take: 12,
           });
           const lastInbound = messages.find((m) => m.direction === "INBOUND");
           const lastOutbound = messages.find((m) => m.direction === "OUTBOUND");
