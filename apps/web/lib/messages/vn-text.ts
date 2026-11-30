@@ -28,12 +28,13 @@ export const VN_PROVINCES = [
 
 /**
  * SĐT Việt Nam: 0 + đầu số 3/5/7/8/9 + 8 chữ số, cho phép dấu . - khoảng
- * trắng xen giữa các chữ số ("0343.492.093", "0848 176 189"). Không dùng
+ * trắng xen giữa các chữ số ("0343.492.093", "0848 176 189"), kể cả ngay
+ * sau số 0 ("0 912 345 678", vá 30/11). Không dùng
  * \b: \b của JS chỉ hiểu ký tự ASCII nên đứng cạnh chữ có dấu thì hỏng
  * ("bo0339200740" từng lọt). Nhánh trần dùng (?:^|[^0-9]) + (?![0-9]) để
  * bắt SĐT dính liền chữ/dấu câu mà không bắt dãy số dài hơn 10 chữ số.
  */
-const PHONE_DIGITS = "0[35789](?:[. -]?\\d){8}";
+const PHONE_DIGITS = "0[. -]?[35789](?:[. -]?\\d){8}";
 const PHONE_LABELS = "(?:sdt|sđt|đt|dt|điện\\s*thoại|phone|tel|zalo|zl)";
 
 const PHONE_EXTRACT_RE = new RegExp(

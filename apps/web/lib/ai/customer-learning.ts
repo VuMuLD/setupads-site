@@ -64,6 +64,19 @@ export function isPricePoisonedLearning(
     "khong kem bao hanh",
   ];
   if (WARRANTY_CLAIM_PHRASES.some((p) => plain.includes(p))) return true;
+  // Luật 30/11: bài học dạy nói "đã lên đơn / đã chuẩn bị đơn" khi khách
+  // mới tỏ ý mua là dữ liệu độc — bot nói vậy khi chưa đủ SĐT + địa chỉ
+  // làm khách tưởng xong mà shop không có đơn thật (sót đơn 25–29/11).
+  // Câu chốt chuẩn "em lên đơn cho mình ạ" KHÔNG bị chặn (không có "đã").
+  const ORDER_CONFIRM_PHRASES = [
+    "da len don",
+    "xac nhan don",
+    "shipper goi nhan hang",
+    "da chuan bi don",
+    "da luu dia chi",
+    "da ghi nhan don",
+  ];
+  if (ORDER_CONFIRM_PHRASES.some((p) => plain.includes(p))) return true;
   // Bắt số tiền NGUYÊN CỤM (1.200.000 / 699.000 / 699k) để giá gốc 1.200.000đ
   // không bị tách thành "200.000" rồi kết luận nhầm là giá độc.
   const tokens =

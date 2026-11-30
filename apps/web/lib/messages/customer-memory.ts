@@ -23,7 +23,7 @@ import {
  * câu thừa sau địa chỉ được cắt ở extractAddressFromText. (Vá 15/11, đơn
  * #BV-DH-20261115-009: "Đc : ... Ninh Bình" từng không khớp mẫu này.) */
 const ADDRESS_EXTRACT =
-  /(?:(?:địa\s*chỉ|dia\s*chi|giao\s*(?:đến|tới|về|den|toi|ve))\s*:?|(?:đc|dc)\s*:)\s*([^\n]{10,200})/i;
+  /(?:(?:địa\s*chỉ|địa\s*chi|dia\s*chỉ|dia\s*chi|giao\s*(?:đến|tới|về|den|toi|ve))\s*:?|(?:đc|dc)\s*:)\s*([^\n]{10,200})/i;
 
 const SIZE_EXTRACT = /(?:size|sz)\s*:?\s*([a-z0-9]+)/i;
 const QTY_EXTRACT = /(?:lấy|mua|đặt|sl)\s*:?\s*(\d+)/i;
@@ -135,8 +135,16 @@ const SOFT_COMPLAINT_CUT =
 
 function cutAtSoftComplaint(text: string): string {
   const m = text.match(SOFT_COMPLAINT_CUT);
-  if (m && m.index !== undefined) return text.slice(0, m.index).trim();
-  return text;
+  if (!m || m.index === undefined) return text;
+  const before = text.slice(0, m.index).trim();
+  // Câu nghi vấn đứng TRƯỚC địa chỉ ("chuẩn như quảng cáo nhé ... địa chi
+  // xóm ...", ca Cương Hoàng 29/11): cắt ở câu nghi vấn sẽ mất luôn địa
+  // chỉ phía sau. Chỉ cắt khi phần trước đã là địa chỉ; phần trước không
+  // phải địa chỉ mà phần sau là địa chỉ thì giữ phần sau. (Vá 30/11.)
+  if (before && looksLikeAddressLine(before)) return before;
+  const after = text.slice(m.index + m[0].length).trim();
+  if (after && looksLikeAddressLine(after)) return after;
+  return before;
 }
 
 /** Tin hệ thống của Facebook — không phải thông tin khách đưa: "Bạn có thể
@@ -158,11 +166,18 @@ function isComplaintText(s: string): boolean {
 /** Nhận diện 1 dòng tin nhắn có phải địa chỉ giao hàng không — kể cả khi
  * khách gõ thiếu dấu/không có từ khóa chuẩn, vd "Khu 2 đại phạm hạ Hòa phú Thọ"
  * (đơn #DH-20261103-002 từng bị mất địa chỉ vì dòng này không khớp từ khóa cũ). */
+/** Câu YÊU CẦU GỌI LẠI — không phải địa chỉ: "điện lại cho tôi" từng bị
+ * fallback ghi làm địa chỉ (ca Lại Văn Nội, TGĐGD 19/11). Kiểm trên văn
+ * bản đã bỏ dấu. (Vá 30/11.) */
+const CALLBACK_LINE =
+  /(dien lai|goi lai|dien thoai lai|goi cho (toi|minh|em|anh|chi)|lien he lai)/;
+
 function looksLikeAddressLine(line: string): boolean {
   const strippedLine = stripVnDiacritics(line).toLowerCase();
   if (HAGGLE_LINE.test(strippedLine)) return false;
   if (COMPLAINT_LINE_HARD.test(strippedLine)) return false;
   if (REMARK_LINE.test(strippedLine)) return false;
+  if (CALLBACK_LINE.test(strippedLine)) return false;
   if (SYSTEM_LINE.test(strippedLine)) return false;
   // "600k ..." ở đầu dòng là giá tiền, không phải số nhà
   if (/^\d{3}\s*k\b/.test(strippedLine)) return false;
@@ -189,7 +204,7 @@ function looksLikeAddressLine(line: string): boolean {
  * mốc địa chỉ đầu tiên (số nhà/đường/phường...) trở đi, bỏ luôn đại
  * từ sở hữu sau "số nhà" (ca Kim Ngọc, đơn #DH-20261110-005). */
 const ADDRESS_ANCHOR =
-  /(số\s*nhà|so\s*nha|số\s*\d+|so\s*\d+|địa\s*chỉ|dia\s*chi|đường|duong|phố|pho|ngõ|ngo|hẻm|hem|thôn|thon|ấp|ap|xóm|xom|tổ\s*\d+|to\s*\d+|khu\s*phố|khu\s*pho|phường|phuong|xã|xa|quận|quan|huyện|huyen|tỉnh|tinh|thành\s*phố|thanh\s*pho)/i;
+  /(số\s*nhà|so\s*nha|số\s*\d+|so\s*\d+|địa\s*chỉ|địa\s*chi|dia\s*chỉ|dia\s*chi|đường|duong|phố|pho|ngõ|ngo|hẻm|hem|thôn|thon|ấp|ap|xóm|xom|tổ\s*\d+|to\s*\d+|khu\s*phố|khu\s*pho|phường|phuong|xã|xa|quận|quan|huyện|huyen|tỉnh|tinh|thành\s*phố|thanh\s*pho)/i;
 
 /** Từ khóa địa danh/cơ sở đứng TRƯỚC mốc địa chỉ — phần này LÀ địa chỉ,
  * không phải câu chuyện trò: "quán sông quê chân cầu ..." (đơn
@@ -248,12 +263,60 @@ function extractAddressFromInbound(allInbound: string): string | null {
     if (cut.length < 12 || cut.length > 220) continue;
     if (looksLikeAddressLine(cut)) {
       return trimToAddressAnchor(
-        cut.replace(/^(địa\s*chỉ|dia\s*chi|[đd]c|addr)\s*:?\s*/i, "").trim()
+        cut.replace(/^(địa\s*chỉ|địa\s*chi|dia\s*chỉ|dia\s*chi|[đd]c|addr)\s*:?\s*/i, "").trim()
       );
     }
+    // Địa chỉ viết liền trong câu dài có mặc cả/chốt mua (vá 30/11):
+    // looksLikeAddressLine chặn cả dòng, trích riêng phần địa chỉ.
+    const inline = extractInlineAddress(cut);
+    if (inline) return inline;
   }
 
   return null;
+}
+
+/** Địa chỉ VIẾT LIỀN trong câu dài không nhãn (vá 30/11): khách gõ cả câu
+ * chốt + mặc cả + địa chỉ trong 1 dòng ("Cho toi mua ... 600k ... ngo 4
+ * thon ... bac giang 0395...", "Thôn quảng an xã ... 650k đúng như ...")
+ * — looksLikeAddressLine chặn cả dòng vì HAGGLE_LINE nên đơn bị sót dù đủ
+ * SĐT + địa chỉ (ca Thư Nguyễn 28/11, Nông Nguyen + Cương Hoàng 29/11).
+ * Chỉ trích PHẦN địa chỉ khi dòng có mẫu địa chỉ mạnh (>=2 nhóm từ khóa
+ * địa danh, hoặc 1 nhóm + tên tỉnh), cắt bỏ phần mặc cả/điều kiện phía
+ * sau. Dòng rác (nhận xét khoảng cách, câu hỏi, phàn nàn, gọi lại) vẫn
+ * bị chặn như cũ. */
+const INLINE_ADDR_GROUPS: RegExp[] = [
+  /\b(thon|xom|ngo|hem|ap|khu|duong|pho)\b|\bto\s*\d+/,
+  /\b(xa|phuong|thi\s*tran|thi\s*xa)\b/,
+  /\b(huyen|quan)\b/,
+  /\b(tinh|thanh\s*pho)\b/,
+];
+const INLINE_ADDR_CUT =
+  /(\d{2,4}\s*k\b|đúng như|dung nhu|thì lấy|thi lay|không đúng|khong dung|trả về|tra ve|đúng hàng|dung hang)/i;
+
+function extractInlineAddress(line: string): string | null {
+  const stripped = stripVnDiacritics(line).toLowerCase();
+  if (COMPLAINT_LINE_HARD.test(stripped)) return null;
+  if (REMARK_LINE.test(stripped)) return null;
+  if (QUESTION_LINE.test(stripped)) return null;
+  if (CALLBACK_LINE.test(stripped)) return null;
+  if (SYSTEM_LINE.test(stripped)) return null;
+  const groups = INLINE_ADDR_GROUPS.filter((g) => g.test(stripped)).length;
+  const padded = ` ${stripped.replace(/[.,]/g, " ").replace(/\s+/g, " ")} `;
+  const hasProvince = VN_PROVINCES.some((p) => padded.includes(` ${p} `));
+  if (!(groups >= 2 || (groups >= 1 && hasProvince))) return null;
+  const m = line.match(ADDRESS_ANCHOR);
+  if (!m || m.index === undefined) return null;
+  let sub = line.slice(m.index).trim();
+  sub = sub
+    .replace(/^(địa\s*chỉ|địa\s*chi|dia\s*chỉ|dia\s*chi|[đd]c|addr)\s*:?\s*/i, "")
+    .trim();
+  const cutM = sub.match(INLINE_ADDR_CUT);
+  if (cutM && cutM.index !== undefined && cutM.index > 0) {
+    sub = sub.slice(0, cutM.index).trim();
+  }
+  sub = sub.replace(/[\s,;.\-]+$/, "").trim();
+  if (sub.length < 12 || sub.length > 220) return null;
+  return sub;
 }
 
 function extractProductSummaryFromInbound(
@@ -400,7 +463,7 @@ function extractRawAddressFallback(inbound: FlowMessage[]): string | null {
         stripPhones(line)
           .replace(/\s+/g, " ")
           .replace(/^[.,;!]+/, "")
-          .replace(/^(địa\s*chỉ|dia\s*chi|[đd]c|addr)\s*:?\s*/i, "")
+          .replace(/^(địa\s*chỉ|địa\s*chi|dia\s*chỉ|dia\s*chi|[đd]c|addr)\s*:?\s*/i, "")
           .trim()
       );
       if (clean.length < 12 || clean.length > 220) continue;
@@ -412,6 +475,7 @@ function extractRawAddressFallback(inbound: FlowMessage[]): string | null {
       if (PURCHASE_STATEMENT.test(stripped)) continue;
       if (QUESTION_LINE.test(stripped)) continue;
       if (REFERENCE_LINE.test(stripped)) continue;
+      if (CALLBACK_LINE.test(stripped)) continue;
       return clean;
     }
   }
