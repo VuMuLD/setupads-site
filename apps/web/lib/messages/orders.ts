@@ -232,6 +232,11 @@ export async function recordPageOrder(
     },
   });
 
+  // Bao don ve Meta Ads (CAPI Business Messaging) - chay nen, loi khong chan tao don
+  void import("@/lib/messages/capi-events")
+    .then((m) => m.sendOrderPurchaseEvent(order.id))
+    .catch((err) => console.error("[capi] hook failed", err));
+
   return { order, isNew: true };
 }
 

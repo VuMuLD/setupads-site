@@ -97,6 +97,7 @@ export async function GET() {
         "pages_read_engagement",
         "pages_manage_metadata",
         "pages_messaging",
+        "page_events",
       ],
       note: "Đồng bộ tin nhắn cần pages_messaging. Kết nối lại qua /api/facebook/connect?for=messages. Thêm quyền trong Meta Developer → App Review → Permissions.",
     },
