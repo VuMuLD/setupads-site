@@ -12,7 +12,6 @@ import {
 import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/crypto/token-encryption";
 import { generateMessageAdvice } from "@/lib/ai/message-advisor";
-import { extractPhone } from "@/lib/messages/vn-text";
 import {
   findBelowFloorOffer,
   FLOOR_HOLD_REPLY,
@@ -120,14 +119,14 @@ async function buildTemplateAdvice(args: {
   message: { id: string; text: string; sentAt: Date };
   inboundText: string;
   isAckOnly: boolean;
+  isFirstContact: boolean;
 }) {
-  const outboundCount = await prisma.pageMessage.count({
-    where: { conversationId: args.conversationId, direction: "OUTBOUND" },
-  });
-  const isFirstContact = outboundCount === 0;
-  if (!isFirstContact && !args.isAckOnly) return null;
-  if (isFirstContact && extractPhone(args.inboundText)) return null;
-  if (args.isAckOnly && !isFirstContact) {
+  // Chỉ tin like/sticker/emoji mới dùng mẫu (không có câu hỏi để trả lời).
+  // Tin đầu có chữ đi đường AI Flash để trả lời đúng câu hỏi của khách
+  // (chủ shop chốt 01/12, ca Le Hung hỏi bếp từ mà mẫu chào chung chung).
+  if (!args.isAckOnly) return null;
+  const isFirstContact = args.isFirstContact;
+  if (!isFirstContact) {
     const recentAckReply = await prisma.pageMessage.findFirst({
       where: {
         conversationId: args.conversationId,
@@ -300,12 +299,17 @@ async function autoReplyToInbound(
 
   // TỐI ƯU TOKEN (chủ shop duyệt 01/12): tin đầu tiên của hội thoại dùng mẫu
   // câu đầu chuẩn, tin like/sticker dùng câu tư vấn mẫu — cả hai không gọi AI.
+  const outboundCount = await prisma.pageMessage.count({
+    where: { conversationId, direction: "OUTBOUND" },
+  });
+  const isFirstContact = outboundCount === 0;
   const templateAdvice = await buildTemplateAdvice({
     pageId: page.id,
     conversationId,
     message,
     inboundText,
     isAckOnly,
+    isFirstContact,
   });
   const advice =
     templateAdvice ??
@@ -313,6 +317,8 @@ async function autoReplyToInbound(
       userId,
       pageId: page.id,
       messageId: message.id,
+      // Tin đầu: Flash trả lời (nhanh + rẻ), ảnh vòng 1 vẫn tự kèm ở dưới
+      ...(isFirstContact ? { modelTier: "flash" as const } : {}),
       // Đã có đơn → ép stage "purchased": chỉ hỗ trợ sau mua, không tư vấn bán
       ...(existingOrder ? { stageOverride: "purchased" as const } : {}),
     }));
