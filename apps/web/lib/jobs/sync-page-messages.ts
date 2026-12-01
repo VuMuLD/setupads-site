@@ -13,6 +13,11 @@ import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/crypto/token-encryption";
 import { generateMessageAdvice } from "@/lib/ai/message-advisor";
 import { extractPhone } from "@/lib/messages/vn-text";
+import {
+  findBelowFloorOffer,
+  FLOOR_HOLD_REPLY,
+  normalizeProductName,
+} from "@/lib/messages/price-floor-guard";
 import { learnAfterAiReply } from "@/lib/ai/customer-learning";
 import { captureOrderFromConversation } from "@/lib/messages/orders";
 import {
@@ -313,6 +318,19 @@ async function autoReplyToInbound(
     }));
 
   if (!advice.reply) return false;
+
+  // CHỐT CHẶN GIÁ SÀN + TÊN SP (chủ shop chốt 01/12, sau 2 ca bot tự chào 650k
+  // ngày 30/11): AI chào giá dưới sàn 679.000đ → thay bằng câu giữ sàn chuẩn;
+  // tên gọi tắt "bộ nồi inox 304" → tên chuẩn "bộ nồi Đức 6 món cao cấp".
+  if (advice.model !== "template") {
+    if (findBelowFloorOffer(advice.reply)) {
+      console.error(
+        `[syncPageMessages] Chặn tin chào giá dưới sàn cho tin ${message.id} (hội thoại ${conversationId}): ${advice.reply.slice(0, 160)}`
+      );
+      advice.reply = FLOOR_HOLD_REPLY;
+    }
+    advice.reply = normalizeProductName(advice.reply);
+  }
 
   // Chặn JSON thô (vá 15/11): đặt TRƯỚC khi đánh dấu đã trả lời để lượt sync
   // sau thử lại với câu trả lời mới thay vì bỏ lơ khách.
