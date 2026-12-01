@@ -27,6 +27,8 @@ export async function generateMessageAdvice(options: {
   pageId: string;
   messageId: string;
   stageOverride?: ConsultingStage;
+  // "flash" = model rẻ cho việc mẫu (chăm sóc lại khách); mặc định não chính Pro.
+  modelTier?: "flash";
 }) {
   const message = await prisma.pageMessage.findFirst({
     where: {
@@ -148,6 +150,7 @@ export async function generateMessageAdvice(options: {
         productName: ph.product?.name,
       })),
       language: "vi",
+      modelTier: options.modelTier || "",
     }),
   });
 

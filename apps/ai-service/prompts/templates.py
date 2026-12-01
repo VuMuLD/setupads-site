@@ -83,7 +83,7 @@ def get_chat_prompt(
     context_str = ""
     if context:
         import json
-        context_str = f"\n\nDỮ LIỆU TÀI KHOẢN:\n{json.dumps(context, ensure_ascii=False, indent=2)[:4000]}"
+        context_str = f"\n\nDỮ LIỆU TÀI KHOẢN:\n{json.dumps(context, ensure_ascii=False, separators=(",", ":"))[:4000]}"
 
     history_str = ""
     if history:
@@ -122,12 +122,12 @@ def get_message_advice_prompt(
 
     lang = "tiếng Việt" if language == "vi" else "English"
     history_str = ""
-    for msg in conversation_history[-30:]:
+    for msg in conversation_history[-14:]:
         role = "Khách" if msg.get("role") == "customer" else "Page"
         history_str += f"{role}: {msg.get('text', '')}\n"
 
-    products_str = json.dumps(products, ensure_ascii=False, indent=2) if products else "[]"
-    photos_str = json.dumps(customer_photos or [], ensure_ascii=False, indent=2)
+    products_str = json.dumps(products, ensure_ascii=False, separators=(",", ":")) if products else "[]"
+    photos_str = json.dumps(customer_photos or [], ensure_ascii=False, separators=(",", ":"))
 
     stage_block = stage_guidance or "Tư vấn tự nhiên theo ngữ cảnh hội thoại."
     plan_block = consulting_plan or "Chào hỏi → tìm hiểu nhu cầu → gợi ý SP → xử lý lo ngại → chốt đơn."
@@ -148,7 +148,7 @@ BỘ NHỚ KHÁCH HÀNG (dùng để cá nhân hóa — đừng hỏi lại thô
 
     orders_block = ""
     if customer_orders:
-        orders_block = f"\nĐƠN HÀNG TRƯỚC:\n{json.dumps(customer_orders, ensure_ascii=False, indent=2)}\n"
+        orders_block = f"\nĐƠN HÀNG TRƯỚC:\n{json.dumps(customer_orders, ensure_ascii=False, separators=(",", ":"))}\n"
 
     learnings_block = ""
     if page_learnings:
@@ -313,7 +313,7 @@ def get_old_customer_message_prompt(
     import json
 
     lang = "tiếng Việt" if language == "vi" else "English"
-    products_str = json.dumps(products, ensure_ascii=False, indent=2) if products else "[]"
+    products_str = json.dumps(products, ensure_ascii=False, separators=(",", ":")) if products else "[]"
 
     program_hints = {
         "old_customer_promo": "Chương trình tri ân khách cũ — ưu đãi khi đặt lại, freeship, tư vấn miễn phí",
@@ -372,7 +372,7 @@ def get_post_prompt(
     import json
 
     angle_guide = ANGLE_GUIDES.get(angle, ANGLE_GUIDES["gioi_thieu"])
-    product_str = json.dumps(product or {}, ensure_ascii=False, indent=2)
+    product_str = json.dumps(product or {}, ensure_ascii=False, separators=(",", ":"))
     return f"""Bạn là người viết bài bán hàng cho fanpage Facebook "{page_name}".
 
 Hãy viết 1 bài đăng Facebook hoàn chỉnh về sản phẩm dưới đây.

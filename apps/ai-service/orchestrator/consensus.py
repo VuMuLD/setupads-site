@@ -15,7 +15,7 @@ class ConsensusEngine:
         self.openai = openai_client
         self.claude = claude
 
-    async def analyze(self, prompt: str, model: str = "gemini") -> dict:
+    async def analyze(self, prompt: str, model: str = "gemini", gemini_primary: str | None = None) -> dict:
         if model == "consensus":
             return await self._consensus_analyze(prompt)
         elif model == "gpt4o":
@@ -25,7 +25,7 @@ class ConsensusEngine:
             response = await self.claude.generate(prompt)
             return {"response": response, "model": "claude"}
         else:
-            response = await self.gemini.generate(prompt)
+            response = await self.gemini.generate(prompt, primary=gemini_primary)
             return {"response": response, "model": "gemini"}
 
     async def _consensus_analyze(self, prompt: str) -> dict:

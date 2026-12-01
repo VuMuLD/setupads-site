@@ -46,6 +46,14 @@ consensus_engine = ConsensusEngine(gemini, openai_client, claude)
 summarizer = DataSummarizer()
 
 
+def _tier_primary(tier: str):
+    """modelTier='flash' → model rẻ cho việc mẫu (học đêm, chăm sóc lại khách);
+    còn lại dùng não chính (Pro) như cũ (chủ shop duyệt tối ưu token 01/12)."""
+    if (tier or "").strip().lower() == "flash":
+        return os.getenv("GEMINI_FLASH_MODEL", "gemini-2.5-flash")
+    return None
+
+
 class AnalyzeRequest(BaseModel):
     type: str = "daily"
     campaigns: list = []
@@ -84,6 +92,7 @@ class MessageAdviceRequest(BaseModel):
     customerProfile: dict = {}
     customerOrders: list = []
     pageLearnings: list = []
+    modelTier: str = ""
 
 
 class LearnFromConversationRequest(BaseModel):
@@ -95,6 +104,7 @@ class LearnFromConversationRequest(BaseModel):
     extractedOrder: dict = {}
     pastOrderCount: int = 0
     language: str = "vi"
+    modelTier: str = ""
 
 
 class OldCustomerMessageRequest(BaseModel):
@@ -176,7 +186,9 @@ async def message_advice(request: MessageAdviceRequest):
         request.customerOrders,
         request.pageLearnings,
     )
-    result = await consensus_engine.analyze(prompt, model="gemini")
+    result = await consensus_engine.analyze(
+        prompt, model="gemini", gemini_primary=_tier_primary(request.modelTier)
+    )
     raw = result.get("response", "")
     head = raw.lstrip()[:80]
     if head.startswith("Lỗi ") or "chưa được cấu hình" in head or "API key" in head:
@@ -205,7 +217,9 @@ async def write_post(request: WritePostRequest):
         request.angle,
         request.language,
     )
-    result = await consensus_engine.analyze(prompt, model="gemini")
+    result = await consensus_engine.analyze(
+        prompt, model="gemini", gemini_primary=_tier_primary(request.modelTier)
+    )
     raw = (result.get("response", "") or "").strip()
     head = raw[:80]
     if raw.startswith("Lỗi ") or "chưa được cấu hình" in head or "API key" in head:
@@ -218,6 +232,7 @@ class LostConversationRequest(BaseModel):
     participantName: str = ""
     conversationHistory: list = []
     language: str = "vi"
+    modelTier: str = ""
 
 
 @app.post("/analyze-lost-conversation")
@@ -249,7 +264,9 @@ async def learn_from_conversation(request: LearnFromConversationRequest):
         request.pastOrderCount,
         request.language,
     )
-    result = await consensus_engine.analyze(prompt, model="gemini")
+    result = await consensus_engine.analyze(
+        prompt, model="gemini", gemini_primary=_tier_primary(request.modelTier)
+    )
     raw = result.get("response", "")
     parsed = parse_learn_from_conversation(raw)
     return {

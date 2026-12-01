@@ -12,6 +12,7 @@ import {
 import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/crypto/token-encryption";
 import { generateMessageAdvice } from "@/lib/ai/message-advisor";
+import { extractPhone } from "@/lib/messages/vn-text";
 import { learnAfterAiReply } from "@/lib/ai/customer-learning";
 import { captureOrderFromConversation } from "@/lib/messages/orders";
 import {
@@ -97,6 +98,65 @@ export function isAckOnlyMessage(
   });
 }
 
+/** Mẫu trả lời KHÔNG gọi AI (tối ưu token, chủ shop duyệt 01/12):
+ * - Tin đầu tiên của hội thoại: đúng câu đầu chuẩn của shop + ảnh vòng 1
+ *   (luồng gửi ảnh ở dưới tự kèm như lượt AI). Tin đầu đã có SĐT thì để AI
+ *   xử lý (khách có ý chốt ngay, cần trả lời theo ngữ cảnh).
+ * - Tin like/sticker/emoji giữa hội thoại: câu tư vấn mẫu (luật móc nối),
+ *   tối đa 1 lần/60 phút để khách bấm like liên tục không bị trả lời dồn. */
+const FIRST_REPLY_TEMPLATE = `Dạ bộ nồi Đức 6 món cao cấp giá 699.000đ, được kiểm tra hàng trước khi nhận và miễn phí ship anh/chị nhé 🍳
+Anh/chị dùng bếp ga hay bếp từ để em tư vấn tốt nhất cho mình ạ?`;
+const ACK_REPLY_TEMPLATE =
+  "Anh/chị dùng bếp ga hay bếp từ để em tư vấn tốt nhất cho mình ạ?";
+
+async function buildTemplateAdvice(args: {
+  pageId: string;
+  conversationId: string;
+  message: { id: string; text: string; sentAt: Date };
+  inboundText: string;
+  isAckOnly: boolean;
+}) {
+  const outboundCount = await prisma.pageMessage.count({
+    where: { conversationId: args.conversationId, direction: "OUTBOUND" },
+  });
+  const isFirstContact = outboundCount === 0;
+  if (!isFirstContact && !args.isAckOnly) return null;
+  if (isFirstContact && extractPhone(args.inboundText)) return null;
+  if (args.isAckOnly && !isFirstContact) {
+    const recentAckReply = await prisma.pageMessage.findFirst({
+      where: {
+        conversationId: args.conversationId,
+        direction: "INBOUND",
+        id: { not: args.message.id },
+        aiSuggestedReply: ACK_REPLY_TEMPLATE,
+        aiReplyAt: {
+          gte: new Date(args.message.sentAt.getTime() - 60 * 60 * 1000),
+        },
+      },
+      select: { id: true },
+    });
+    if (recentAckReply) return null;
+  }
+  const primaryProduct = await prisma.pageProduct.findFirst({
+    where: { pageId: args.pageId, isActive: true },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }],
+    select: { id: true },
+  });
+  return {
+    reply: isFirstContact ? FIRST_REPLY_TEMPLATE : ACK_REPLY_TEMPLATE,
+    nextStage: "discovery",
+    consultingStage: "discovery",
+    consultingStageLabel: "",
+    customerContext: null,
+    recommendedProducts: primaryProduct
+      ? [{ id: primaryProduct.id, reason: "template" }]
+      : [],
+    sendImages: primaryProduct ? [primaryProduct.id] : [],
+    sendCustomerPhotos: [] as string[],
+    model: "template",
+  };
+}
+
 /** Đợt tin dồn (vá 10/11, ca Hong Đang): khách gửi nhiều tin ngắn liên
  * tiếp, mỗi tin một lượt sync chạy song song — bot trả lời TỪNG tin nên
  * khách nhận 2-3 tin chồng nhau, lặp lại cùng một ý (xin SĐT/địa chỉ
@@ -159,12 +219,12 @@ async function autoReplyToInbound(
     where: { id: message.id },
     select: { text: true, attachments: true },
   });
-  if (msgRow && isAckOnlyMessage(msgRow.text, msgRow.attachments)) {
-    console.info(
-      `[syncPageMessages] Bỏ qua tin sticker/emoji (không pitch) cho page ${page.id}`
-    );
-    return false;
-  }
+  // Tin like/sticker/emoji (chủ shop chốt 01/12): vẫn trả lời bằng câu tư vấn
+  // mẫu ở dưới (không gọi AI), trừ khi đã có đơn hoàn chỉnh — luật im lặng
+  // sau đơn ngay dưới vẫn thắng. (Trước 01/12: bỏ qua hẳn, không trả lời.)
+  const isAckOnly = Boolean(
+    msgRow && isAckOnlyMessage(msgRow.text, msgRow.attachments)
+  );
 
   // Hội thoại đã có đơn HOÀN CHỈNH (chưa hủy, đủ SĐT + địa chỉ) hay
   // chưa — quyết định chế độ trả lời. Đơn nháp thiếu thông tin KHÔNG
@@ -233,13 +293,24 @@ async function autoReplyToInbound(
     }
   }
 
-  const advice = await generateMessageAdvice({
-    userId,
+  // TỐI ƯU TOKEN (chủ shop duyệt 01/12): tin đầu tiên của hội thoại dùng mẫu
+  // câu đầu chuẩn, tin like/sticker dùng câu tư vấn mẫu — cả hai không gọi AI.
+  const templateAdvice = await buildTemplateAdvice({
     pageId: page.id,
-    messageId: message.id,
-    // Đã có đơn → ép stage "purchased": chỉ hỗ trợ sau mua, không tư vấn bán
-    ...(existingOrder ? { stageOverride: "purchased" as const } : {}),
+    conversationId,
+    message,
+    inboundText,
+    isAckOnly,
   });
+  const advice =
+    templateAdvice ??
+    (await generateMessageAdvice({
+      userId,
+      pageId: page.id,
+      messageId: message.id,
+      // Đã có đơn → ép stage "purchased": chỉ hỗ trợ sau mua, không tư vấn bán
+      ...(existingOrder ? { stageOverride: "purchased" as const } : {}),
+    }));
 
   if (!advice.reply) return false;
 

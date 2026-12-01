@@ -213,6 +213,8 @@ async function maybeNudge(
     pageId: page.id,
     messageId: lastInbound.id,
     stageOverride: stepCfg.stage,
+    // Tin chăm sóc lại khách là việc mẫu → Flash cho rẻ (chủ shop duyệt 01/12)
+    modelTier: "flash",
   });
   const text = (advice.reply || "").trim();
   if (!text) return false;

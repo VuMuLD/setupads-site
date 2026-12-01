@@ -10,6 +10,7 @@ import {
 } from "@/lib/messages/customer-memory";
 import { buildConsultingContext } from "@/lib/messages/consulting-flow";
 import { getManualLabelsFromDb } from "@/lib/messages/conversation-status";
+import { stripVnDiacritics } from "@/lib/messages/vn-text";
 
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
 
@@ -126,6 +127,45 @@ export async function ensureCustomerForConversation(conversationId: string) {
   return { conversation, customer, flowMessages };
 }
 
+/** Chống học trùng (chủ shop chốt 01/12: "xem nào cần học mới học thôi, trùng
+ * nhau nhiều bỏ qua"): bài học mới giống >= 72% (Jaccard trên tập từ đã bỏ
+ * dấu, tính trên insight + câu trả lời mẫu) với 1 trong 300 bài học gần nhất
+ * của Page thì coi là trùng và không ghi thêm. */
+function learningWordSet(text: string): Set<string> {
+  return new Set(
+    stripVnDiacritics(text || "")
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3)
+  );
+}
+
+async function isDuplicateLearning(
+  pageId: string,
+  insight: string,
+  effectiveReply?: string | null
+): Promise<boolean> {
+  const candidate = learningWordSet(`${insight} ${effectiveReply || ""}`);
+  if (candidate.size < 4) return false;
+  const existing = await prisma.pageCustomerLearning.findMany({
+    where: { pageId },
+    orderBy: { createdAt: "desc" },
+    take: 300,
+    select: { insight: true, effectiveReply: true },
+  });
+  for (const row of existing) {
+    const other = learningWordSet(`${row.insight} ${row.effectiveReply || ""}`);
+    if (other.size < 4) continue;
+    let inter = 0;
+    candidate.forEach((w) => {
+      if (other.has(w)) inter += 1;
+    });
+    const union = candidate.size + other.size - inter;
+    if (union > 0 && inter / union >= 0.72) return true;
+  }
+  return false;
+}
+
 export async function learnFromConversation(
   conversationId: string,
   options?: { force?: boolean }
@@ -209,6 +249,8 @@ export async function learnFromConversation(
         extractedOrder: extracted,
         pastOrderCount: customer.totalOrders,
         language: "vi",
+        // Học là việc phân tích mẫu → Flash cho rẻ (chủ shop duyệt 01/12)
+        modelTier: "flash",
       }),
     });
     if (res.ok) {
@@ -255,6 +297,16 @@ export async function learnFromConversation(
 
   if (aiResult.insights?.length) {
     for (const ins of aiResult.insights.slice(0, 5)) {
+      // Chỉ học cái mới: trùng với bài học đã có thì bỏ qua (chủ shop chốt 01/12)
+      if (
+        await isDuplicateLearning(
+          conversation.pageId,
+          ins.insight,
+          ins.effectiveReply || lastOutbound?.text || null
+        )
+      ) {
+        continue;
+      }
       await prisma.pageCustomerLearning.create({
         data: {
           pageId: conversation.pageId,
@@ -343,6 +395,7 @@ export async function analyzeLostConversation(
         participantName: customer.participantName,
         conversationHistory: history,
         language: "vi",
+        modelTier: "flash",
       }),
     });
     if (!res.ok) return false;
@@ -358,6 +411,15 @@ export async function analyzeLostConversation(
       .slice(0, 2);
     if (!insights.length) return false;
     for (const ins of insights) {
+      if (
+        await isDuplicateLearning(
+          conversation.pageId,
+          ins.insight,
+          ins.effectiveReply || null
+        )
+      ) {
+        continue;
+      }
       await prisma.pageCustomerLearning.create({
         data: {
           pageId: conversation.pageId,

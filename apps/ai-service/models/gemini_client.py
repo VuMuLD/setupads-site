@@ -34,12 +34,25 @@ class GeminiClient:
         text = (response.text or "").strip()
         if not text:
             raise RuntimeError("empty response")
+        um = getattr(response, "usage_metadata", None)
+        if um is not None:
+            print(
+                f"[usage] model={model_name} "
+                f"in={getattr(um, 'prompt_token_count', 0)} "
+                f"out={getattr(um, 'candidates_token_count', 0)} "
+                f"total={getattr(um, 'total_token_count', 0)}",
+                flush=True,
+            )
         return text
 
-    async def generate(self, prompt: str) -> str:
+    async def generate(self, prompt: str, primary: str | None = None) -> str:
         if not self.configured:
             return "Gemini API key chưa được cấu hình."
-        chain = [self.model_name, *self.fallback_models]
+        head = primary or self.model_name
+        chain = [head]
+        for m in [*self.fallback_models, self.model_name]:
+            if m and m not in chain:
+                chain.append(m)
         last_error: Exception | None = None
         for idx, model_name in enumerate(chain):
             try:
@@ -47,7 +60,7 @@ class GeminiClient:
                 if idx > 0:
                     print(
                         f"[gemini] Não dự phòng '{model_name}' đã cứu 1 câu trả lời "
-                        f"(não chính '{self.model_name}' đang lỗi)",
+                        f"(não chính '{head}' đang lỗi)",
                         flush=True,
                     )
                 return text
