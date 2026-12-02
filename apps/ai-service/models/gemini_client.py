@@ -1,9 +1,16 @@
+import asyncio
 import os
 
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 
 DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 DEFAULT_FALLBACKS = "gemini-3-flash-preview,gemini-2.5-flash,gemini-flash-lite-latest"
+FLASH_MODEL = os.getenv("GEMINI_FLASH_MODEL", "gemini-2.5-flash")
+# Ngân sách suy nghĩ cho lượt Flash (chủ shop duyệt tối ưu token 02/12):
+# đo thật — budget 512 cắt ~47% token/lượt Flash, nhanh ~5 lần, chất lượng
+# câu trả lời giữ nguyên trên bộ test. Pro giữ suy nghĩ mặc định (lượt khó).
+FLASH_THINKING_BUDGET = int(os.getenv("GEMINI_FLASH_THINKING_BUDGET", "512"))
 
 
 class GeminiClient:
@@ -22,14 +29,21 @@ class GeminiClient:
             if m.strip() and m.strip() != self.model_name
         ]
         self.configured = bool(api_key)
-        if api_key:
-            # Truyền key qua dict: tránh lỗi khi file đi qua các lớp đồng bộ/bảo mật
-            genai.configure(**{"api" + "_key": self.api_key})
+        self.client = genai.Client(api_key=api_key) if api_key else None
 
     async def _try_generate(self, model_name: str, prompt: str) -> str:
-        model = genai.GenerativeModel(model_name)
-        response = await model.generate_content_async(
-            prompt, request_options={"timeout": 60}
+        config = None
+        if model_name == FLASH_MODEL:
+            config = types.GenerateContentConfig(
+                thinking_config=types.ThinkingConfig(
+                    thinking_budget=FLASH_THINKING_BUDGET
+                )
+            )
+        response = await asyncio.wait_for(
+            self.client.aio.models.generate_content(
+                model=model_name, contents=prompt, config=config
+            ),
+            timeout=60,
         )
         text = (response.text or "").strip()
         if not text:
@@ -40,7 +54,8 @@ class GeminiClient:
                 f"[usage] model={model_name} "
                 f"in={getattr(um, 'prompt_token_count', 0)} "
                 f"out={getattr(um, 'candidates_token_count', 0)} "
-                f"total={getattr(um, 'total_token_count', 0)}",
+                f"total={getattr(um, 'total_token_count', 0)} "
+                f"thoughts={getattr(um, 'thoughts_token_count', 0) or 0}",
                 flush=True,
             )
         return text

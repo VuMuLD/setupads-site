@@ -12,6 +12,7 @@ import {
 import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/crypto/token-encryption";
 import { generateMessageAdvice } from "@/lib/ai/message-advisor";
+import { stripVnDiacritics } from "@/lib/messages/vn-text";
 import {
   findBelowFloorOffer,
   FLOOR_HOLD_REPLY,
@@ -100,6 +101,26 @@ export function isAckOnlyMessage(
     const name = rec?.name || "";
     return id.startsWith("sticker_") || name.startsWith("sticker-");
   });
+}
+
+/** Phân loại lượt đơn giản giữa hội thoại (chủ shop duyệt 01/12): câu hỏi
+ * thông tin ngắn (thông số, loại bếp, ship, COD, xin ảnh...) → Flash cho
+ * nhanh. Có số giá/mặc cả/so giá đối thủ/phàn nàn/lỗi sản phẩm hoặc tin dài
+ * > 120 ký tự → giữ Pro xử lý cho chắc. So khớp trên chữ đã bỏ dấu. */
+const HARD_TURN_PATTERNS: RegExp[] = [
+  /\d{3}\s*k/,
+  /\d{3}[.,]000/,
+  /giam gia|giam them|bot gia|bot di|bot them|mac qua|dat qua|re hon|mac hon/,
+  /ben kia|cho khac|shop khac|doi thu|so sanh|gia khac/,
+  /khong mua|thoi khong|huy don|tra hang|doi tra|hoan tien/,
+  /bi nut|bi vo|bi hong|bi loi|khong dung duoc|chay|that vong|lua dao|scam|te qua|kem qua/,
+];
+
+export function isSimpleTurn(text: string): boolean {
+  const raw = (text || "").trim();
+  if (!raw || raw.length > 120) return false;
+  const t = stripVnDiacritics(raw).toLowerCase();
+  return !HARD_TURN_PATTERNS.some((re) => re.test(t));
 }
 
 /** Mẫu trả lời KHÔNG gọi AI (tối ưu token, chủ shop duyệt 01/12):
@@ -317,8 +338,11 @@ async function autoReplyToInbound(
       userId,
       pageId: page.id,
       messageId: message.id,
-      // Tin đầu: Flash trả lời (nhanh + rẻ), ảnh vòng 1 vẫn tự kèm ở dưới
-      ...(isFirstContact ? { modelTier: "flash" as const } : {}),
+      // Tin đầu + lượt đơn giản: Flash trả lời (nhanh + rẻ); lượt mặc cả/
+      // phàn nàn/phức tạp giữ Pro. Ảnh vòng 1 vẫn tự kèm ở dưới.
+      ...(isFirstContact || isSimpleTurn(inboundText)
+        ? { modelTier: "flash" as const }
+        : {}),
       // Đã có đơn → ép stage "purchased": chỉ hỗ trợ sau mua, không tư vấn bán
       ...(existingOrder ? { stageOverride: "purchased" as const } : {}),
     }));
