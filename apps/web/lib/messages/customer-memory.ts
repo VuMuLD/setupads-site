@@ -476,6 +476,18 @@ function extractRawAddressFallback(inbound: FlowMessage[]): string | null {
       if (QUESTION_LINE.test(stripped)) continue;
       if (REFERENCE_LINE.test(stripped)) continue;
       if (CALLBACK_LINE.test(stripped)) continue;
+      // Điều kiện DƯƠNG (vá 02/12, ca Hoa Thắng BV-DH-20261130-007): câu
+      // phải chứa tín hiệu địa chỉ thật (chữ số/số nhà, từ khóa địa danh,
+      // hoặc tên tỉnh) — câu trò chuyện thuần như "Mình dùng bếp từ ạ"
+      // không mang thông tin giao hàng, ghi vào chỉ tạo đơn địa chỉ rác.
+      const padded = ` ${stripped.replace(/\s+/g, " ")} `;
+      const hasAddressSignal =
+        /\d/.test(clean) ||
+        /(thon|xom|ngo|hem|ap|khu|duong|pho|xa|phuong|huyen|quan|tinh|thanh pho|chung cu|toa nha|so nha|tdp|kdt|kcn|gan cho|gan truong|gan cau|benh vien|truong hoc|sieu thi|cong vien|nga ba|nga tu|doi dien|ke ben)/.test(
+          stripped
+        ) ||
+        VN_PROVINCES.some((p) => padded.includes(` ${p} `));
+      if (!hasAddressSignal) continue;
       return clean;
     }
   }
