@@ -63,3 +63,46 @@ export function stripPhones(text: string): string {
     lead ? `${lead} ` : " "
   );
 }
+
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev: number[] = [];
+  let curr: number[] = [];
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n];
+}
+
+/**
+ * Khớp tên tỉnh trong văn bản đã bỏ dấu, đã đệm khoảng trắng 2 đầu
+ * (dạng ` ${text} `). allowFuzzy=true: chấp nhận lỗi gõ 1 ký tự
+ * (vd "nge an" → "nghe an") — CHỈ dùng khi dòng đã có tín hiệu địa chỉ
+ * khác; tỉnh mờ đơn độc không đủ kết luận là địa chỉ (vá 04/12, ca
+ * Nguyen Heo "Khối hồng phong ngi hương cửa lò ngệ an").
+ */
+export function hasProvinceMatch(padded: string, allowFuzzy: boolean): boolean {
+  if (VN_PROVINCES.some((p) => padded.includes(` ${p} `))) return true;
+  if (!allowFuzzy) return false;
+  const words = padded.trim().split(/\s+/).filter(Boolean);
+  for (const p of VN_PROVINCES) {
+    const pw = p.split(" ");
+    if (pw.length > words.length) continue;
+    for (let i = 0; i + pw.length <= words.length; i++) {
+      const cand = words.slice(i, i + pw.length).join(" ");
+      if (cand !== p && levenshtein(cand, p) <= 1) return true;
+    }
+  }
+  return false;
+}

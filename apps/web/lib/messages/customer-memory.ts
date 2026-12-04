@@ -9,6 +9,7 @@ import {
   VN_PROVINCES,
   extractPhone,
   stripPhones,
+  hasProvinceMatch,
 } from "@/lib/messages/vn-text";
 
 /** SĐT: dùng extractPhone/stripPhones ở ./vn-text (vá 16/11) — bắt SĐT
@@ -76,7 +77,20 @@ export interface OrderCollectionStatus {
 }
 
 const ADDRESS_KEYWORDS =
-  /(?:đường|phố|ngõ|ngách|hẻm|phường|xã|quận|huyện|thị\s*xã|tỉnh|thành\s*phố|tp\.?\s*\w+)/i;
+  /(?:đường|phố|ngõ|ngách|hẻm|phường|xã|quận|huyện|thị\s*xã|tỉnh|thành\s*phố|khối|tổ\s*dân\s*phố|tp\.?\s*\w+)/i;
+
+/** Tín hiệu số nhà: có chữ số KHÔNG thuộc mẫu giá/cân rút gọn "số + k"
+ * ("7k", "600k") — "Rồi I hình nhé 7k." từng qua cổng fallback nhờ chữ
+ * số 7 trong "7k" (vá 04/12, đơn BV-DH-20261202-003). Số đứng riêng,
+ * "số 7", "7/..." vẫn là tín hiệu. Kiểm trên văn bản đã bỏ dấu. */
+function hasHouseNumberSignal(stripped: string): boolean {
+  return /\d/.test(stripped.replace(/\d+\s*k\b/g, " "));
+}
+
+/** Mốc địa danh trên văn bản đã bỏ dấu — tín hiệu địa chỉ đi kèm khi
+ * khớp tỉnh mờ (vá 04/12). */
+const LANDMARK_SIGNAL =
+  /(gan cho|gan truong|gan cau|benh vien|truong hoc|sieu thi|cong vien|nga ba|nga tu|doi dien|ke ben|chung cu|toa nha|cua lo)/;
 
 const PRODUCT_LINE =
   /(?:hàng(?:\s*hóa)?|sản\s*phẩm|mặt\s*hàng|đặt|lấy|chốt|mua)\s*:?\s*([^\n.!?]{3,160})/gi;
@@ -191,12 +205,18 @@ function looksLikeAddressLine(line: string): boolean {
   // "ban" (bản) bỏ khỏi danh sách: "Bạn có thể..." (tin hệ thống FB) bỏ dấu
   // thành "ban co the..." nên bị bắt nhầm. "to"/"so" phải kèm số hoặc "nha"
   // ("tổ 2", "số 29", "số nhà") để không bắt "So sánh..." hay "To...".
-  if (/^(khu|thon|ap|xom|ngo|hem|duong|pho)\b/.test(n)) return true;
+  if (/^(khu|thon|ap|xom|ngo|hem|duong|pho|khoi)\b/.test(n)) return true;
+  if (/^to dan pho\b/.test(n)) return true;
+  if (/^tdp\b/.test(n)) return true;
   if (/^to\s+\d+/.test(n)) return true;
   if (/^so(\s+\d+|\s+nha)\b/.test(n)) return true;
   if (/\b(xa|phuong|huyen|quan|thi xa|thi tran|tinh|thanh pho|duong|pho|ngo|hem)\b/.test(n)) return true;
   const padded = ` ${n.replace(/\s+/g, " ")} `;
-  return VN_PROVINCES.some((p) => padded.includes(` ${p} `));
+  if (VN_PROVINCES.some((p) => padded.includes(` ${p} `))) return true;
+  // Tỉnh gõ sai 1 ký tự (vá 04/12, ca Nguyen Heo "nge an"): chỉ nhận khi
+  // dòng còn tín hiệu địa chỉ khác (số nhà/mốc địa danh).
+  const hasOtherSignal = hasHouseNumberSignal(n) || LANDMARK_SIGNAL.test(n);
+  return hasOtherSignal && hasProvinceMatch(padded, true);
 }
 
 /** Cắt phần câu chuyện trò TRƯỚC địa chỉ thật: khách hay gõ cả câu
@@ -204,7 +224,7 @@ function looksLikeAddressLine(line: string): boolean {
  * mốc địa chỉ đầu tiên (số nhà/đường/phường...) trở đi, bỏ luôn đại
  * từ sở hữu sau "số nhà" (ca Kim Ngọc, đơn #DH-20261110-005). */
 const ADDRESS_ANCHOR =
-  /(số\s*nhà|so\s*nha|số\s*\d+|so\s*\d+|địa\s*chỉ|địa\s*chi|dia\s*chỉ|dia\s*chi|đường|duong|phố|pho|ngõ|ngo|hẻm|hem|thôn|thon|ấp|ap|xóm|xom|tổ\s*\d+|to\s*\d+|khu\s*phố|khu\s*pho|phường|phuong|xã|xa|quận|quan|huyện|huyen|tỉnh|tinh|thành\s*phố|thanh\s*pho)/i;
+  /(số\s*nhà|so\s*nha|số\s*\d+|so\s*\d+|địa\s*chỉ|địa\s*chi|dia\s*chỉ|dia\s*chi|đường|duong|phố|pho|ngõ|ngo|hẻm|hem|thôn|thon|ấp|ap|xóm|xom|tổ\s*\d+|to\s*\d+|khu\s*phố|khu\s*pho|phường|phuong|xã|xa|quận|quan|huyện|huyen|tỉnh|tinh|thành\s*phố|thanh\s*pho|khối|khoi|tổ\s*dân\s*phố|to\s*dan\s*pho|\btdp\b)/i;
 
 /** Từ khóa địa danh/cơ sở đứng TRƯỚC mốc địa chỉ — phần này LÀ địa chỉ,
  * không phải câu chuyện trò: "quán sông quê chân cầu ..." (đơn
@@ -214,7 +234,7 @@ const ADDRESS_ANCHOR =
  * trước mốc), "cau" là "cầu". "cho" (chợ) loại trừ dạng "cho em/anh/chị"
  * (động từ cho). */
 const LANDMARK_BEFORE_ANCHOR =
-  /\b(quan|cau|truong|shop|showroom|homestay|salon|spa|garage|karaoke|cong ty|benh vien|khach san|nha hang|cua hang|sieu thi|trung tam|chung cu|nha tho|ben xe|san bay|uy ban|cong an|buu dien|ky tuc xa|co quan|tru so|dai ly|cong vien|tram y te|phong kham|nha nghi|nga ba|nga tu|lo\s*[A-Za-z]?\d+|can\s*[A-Za-z]?\d+|cho(?!\s+(em|anh|chi|minh|toi|xin|hoi)))\b/;
+  /\b(quan|cau|truong|shop|showroom|homestay|salon|spa|garage|karaoke|cong ty|benh vien|khach san|nha hang|cua hang|cua lo|sieu thi|trung tam|chung cu|nha tho|ben xe|san bay|uy ban|cong an|buu dien|ky tuc xa|co quan|tru so|dai ly|cong vien|tram y te|phong kham|nha nghi|nga ba|nga tu|lo\s*[A-Za-z]?\d+|can\s*[A-Za-z]?\d+|cho(?!\s+(em|anh|chi|minh|toi|xin|hoi)))\b/;
 
 function trimToAddressAnchor(line: string): string {
   const m = line.match(ADDRESS_ANCHOR);
@@ -285,7 +305,7 @@ function extractAddressFromInbound(allInbound: string): string | null {
  * sau. Dòng rác (nhận xét khoảng cách, câu hỏi, phàn nàn, gọi lại) vẫn
  * bị chặn như cũ. */
 const INLINE_ADDR_GROUPS: RegExp[] = [
-  /\b(thon|xom|ngo|hem|ap|khu|duong|pho)\b|\bto\s*\d+/,
+  /\b(thon|xom|ngo|hem|ap|khu|duong|pho|khoi)\b|\bto\s*\d+|\bto\s+dan\s+pho\b|\btdp\b/,
   /\b(xa|phuong|thi\s*tran|thi\s*xa)\b/,
   /\b(huyen|quan)\b/,
   /\b(tinh|thanh\s*pho)\b/,
@@ -302,7 +322,7 @@ function extractInlineAddress(line: string): string | null {
   if (SYSTEM_LINE.test(stripped)) return null;
   const groups = INLINE_ADDR_GROUPS.filter((g) => g.test(stripped)).length;
   const padded = ` ${stripped.replace(/[.,]/g, " ").replace(/\s+/g, " ")} `;
-  const hasProvince = VN_PROVINCES.some((p) => padded.includes(` ${p} `));
+  const hasProvince = hasProvinceMatch(padded, true);
   if (!(groups >= 2 || (groups >= 1 && hasProvince))) return null;
   const m = line.match(ADDRESS_ANCHOR);
   if (!m || m.index === undefined) return null;
@@ -411,7 +431,7 @@ export function extractAddressFromText(text: string): string | null {
   let out = parts[0];
   for (let i = 1; i < parts.length; i++) {
     if (
-      /(đường|duong|phố|pho|ngõ|ngo|hẻm|hem|thôn|thon|ấp|ap|xóm|xom|phường|phuong|xã|xa|quận|quan|huyện|huyen|tỉnh|tinh|thành phố|thanh pho|\btdp\b|số\s*\d+|so\s*\d+)/i.test(
+      /(đường|duong|phố|pho|ngõ|ngo|hẻm|hem|thôn|thon|ấp|ap|xóm|xom|phường|phuong|xã|xa|quận|quan|huyện|huyen|tỉnh|tinh|thành phố|thanh pho|\btdp\b|khối|khoi|tổ\s*dân\s*phố|to\s*dan\s*pho|số\s*\d+|so\s*\d+)/i.test(
         parts[i]
       )
     ) {
@@ -482,8 +502,8 @@ function extractRawAddressFallback(inbound: FlowMessage[]): string | null {
       // không mang thông tin giao hàng, ghi vào chỉ tạo đơn địa chỉ rác.
       const padded = ` ${stripped.replace(/\s+/g, " ")} `;
       const hasAddressSignal =
-        /\d/.test(clean) ||
-        /(thon|xom|ngo|hem|ap|khu|duong|pho|xa|phuong|huyen|quan|tinh|thanh pho|chung cu|toa nha|so nha|tdp|kdt|kcn|gan cho|gan truong|gan cau|benh vien|truong hoc|sieu thi|cong vien|nga ba|nga tu|doi dien|ke ben)/.test(
+        hasHouseNumberSignal(stripped) ||
+        /(thon|xom|ngo|hem|ap|khu|khoi|duong|pho|xa|phuong|huyen|quan|tinh|thanh pho|chung cu|toa nha|so nha|tdp|to dan pho|kdt|kcn|gan cho|gan truong|gan cau|benh vien|truong hoc|sieu thi|cong vien|nga ba|nga tu|doi dien|ke ben|cua lo)/.test(
           stripped
         ) ||
         VN_PROVINCES.some((p) => padded.includes(` ${p} `));

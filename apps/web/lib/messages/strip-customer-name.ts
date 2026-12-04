@@ -44,7 +44,10 @@ export function stripCustomerName(
   const tokens = name.split(" ");
   if (tokens.length >= 2) {
     for (const token of Array.from(new Set(tokens))) {
-      if (token.length < 3) continue;
+      // Token 2 ký tự (vd "Sỹ" trong "anh Sỹ", vá 04/12): vẫn chà khi
+      // token đúng là một từ trong tên khách — khớp phân biệt hoa/thường
+      // nên từ thường viết thường không bị chà nhầm.
+      if (token.length < 2) continue;
       const titleRe = new RegExp(
         `\\b(anh|chị|em|Anh|Chị|Em)(\\s+)${escapeRegExp(token)}(?![\\p{L}\\p{N}])`,
         "gu"
