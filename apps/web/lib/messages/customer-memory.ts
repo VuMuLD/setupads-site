@@ -79,12 +79,28 @@ export interface OrderCollectionStatus {
 const ADDRESS_KEYWORDS =
   /(?:đường|phố|ngõ|ngách|hẻm|phường|xã|quận|huyện|thị\s*xã|tỉnh|thành\s*phố|khối|tổ\s*dân\s*phố|tp\.?\s*\w+)/i;
 
-/** Tín hiệu số nhà: có chữ số KHÔNG thuộc mẫu giá/cân rút gọn "số + k"
+/** Tín hiệu số nhà: có chữ số KHÔNG thuộc mẫu rút gọn "số + k/c"
  * ("7k", "600k") — "Rồi I hình nhé 7k." từng qua cổng fallback nhờ chữ
- * số 7 trong "7k" (vá 04/12, đơn BV-DH-20261202-003). Số đứng riêng,
+ * số 7 trong "7k" (vá 04/12, đơn BV-DH-20261202-003); "50c thì chiết khấu
+ * bn ạ" cũng qua nhờ số 50 trong "50c" (vá 07/12, đơn BV-DH-20261205-002).
+ * "c" là viết tắt số lượng (cái). Số đứng riêng,
  * "số 7", "7/..." vẫn là tín hiệu. Kiểm trên văn bản đã bỏ dấu. */
 function hasHouseNumberSignal(stripped: string): boolean {
-  return /\d/.test(stripped.replace(/\d+\s*k\b/g, " "));
+  return /\d/.test(stripped.replace(/\d+\s*[kc]\b/g, " "));
+}
+
+/** Tín hiệu địa chỉ DƯƠNG dùng chung (vá 07/12): chữ số nhà, từ khóa địa
+ * danh, hoặc tên tỉnh — cùng tập tín hiệu với cổng fallback 02/12. Dùng
+ * cho đường nhãn "Địa chỉ:" / "giao về..." để câu hỏi không thành địa chỉ. */
+function hasPositiveAddressSignal(stripped: string): boolean {
+  const padded = ` ${stripped.replace(/\s+/g, " ")} `;
+  return (
+    hasHouseNumberSignal(stripped) ||
+    /(thon|xom|ngo|hem|ap|khu|khoi|duong|pho|xa|phuong|huyen|quan|tinh|thanh pho|chung cu|toa nha|so nha|tdp|to dan pho|kdt|kcn|gan cho|gan truong|gan cau|benh vien|truong hoc|sieu thi|cong vien|nga ba|nga tu|doi dien|ke ben|cua lo)/.test(
+      stripped
+    ) ||
+    VN_PROVINCES.some((p) => padded.includes(` ${p} `))
+  );
 }
 
 /** Mốc địa danh trên văn bản đã bỏ dấu — tín hiệu địa chỉ đi kèm khi
@@ -126,9 +142,11 @@ export function buildOrderCollectionStatus(
  * #DH-20261105-002 cho khách chưa hề đồng ý giá. Chặn các dòng mặc cả TRƯỚC
  * mọi rule nhận diện địa chỉ bên dưới. Mở rộng 18/11 (đơn #BV-DH-20261117-007):
  * "Muốn 600k thôi" (muốn + số), "679 thì nói chi nữa" (nói chi nữa), và mọi
- * câu có giá tiền dạng số+k ("600k") đều là mặc cả, không phải địa chỉ. */
+ * câu có giá tiền dạng số+k ("600k") đều là mặc cả, không phải địa chỉ.
+ * Mở rộng 07/12 (đơn #BV-DH-20261205-002): "chiết khấu" là mặc cả giá —
+ * câu "50c thì chiết khấu bn ạ" từng thành địa chỉ. */
 const HAGGLE_LINE =
-  /(co duoc thi mua|duoc thi mua|co duoc khong|duoc khong|co duoc ko|duoc ko|co ban khong|ban duoc khong|ban ko|gia do thi|chot gia|tra gia|mac ca|giam gia|giam ko|bot them|bot khong|bot ko|freeship khong|mien ship khong|muon\s+\d|\d{2,4}\s*k|noi chi nua)/;
+  /(co duoc thi mua|duoc thi mua|co duoc khong|duoc khong|co duoc ko|duoc ko|co ban khong|ban duoc khong|ban ko|gia do thi|chot gia|tra gia|mac ca|chiet khau|giam gia|giam ko|bot them|bot khong|bot ko|freeship khong|mien ship khong|muon\s+\d|\d{2,4}\s*k|noi chi nua)/;
 
 /** Câu PHÀN NÀN về đơn/hàng đã giao KHÔNG phải địa chỉ: "Sao giao Bộ nồi
  * không giống quản cáo vậy..." bị rule từ khóa quận (quan) trong
@@ -193,6 +211,9 @@ function looksLikeAddressLine(line: string): boolean {
   if (REMARK_LINE.test(strippedLine)) return false;
   if (CALLBACK_LINE.test(strippedLine)) return false;
   if (SYSTEM_LINE.test(strippedLine)) return false;
+  // Câu HỎI không phải địa chỉ (vá 07/12, đơn BV-DH-20261207-002:
+  // "304 / bộ cái phải không em" từng qua rule dòng bắt đầu bằng số).
+  if (QUESTION_LINE.test(strippedLine)) return false;
   // "600k ..." ở đầu dòng là giá tiền, không phải số nhà
   if (/^\d{3}\s*k\b/.test(strippedLine)) return false;
   // "1 bộ nhé shop" là câu chốt số lượng, không phải số nhà — chặn trước
@@ -274,7 +295,7 @@ function extractAddressFromInbound(allInbound: string): string | null {
   );
   if (shipMatch?.[1] && !isComplaintText(shipMatch[1])) {
     const cut = cutAtSoftComplaint(shipMatch[1].trim());
-    if (cut) return cut;
+    if (cut && isLabeledAddressReal(cut)) return cut;
   }
 
   const lines = noPhone.split(/\n+/).map((l) => l.trim()).filter(Boolean);
@@ -440,6 +461,9 @@ export function extractAddressFromText(text: string): string | null {
       break;
     }
   }
+  // Nhãn "Địa chỉ" không đảm bảo phần sau là địa chỉ thật (vá 07/12):
+  // "Địa chỉ cũ hay mới vậy" từng lấy "cũ hay mới vậy" làm địa chỉ.
+  if (!isLabeledAddressReal(out)) return null;
   return out.trim() || null;
 }
 
@@ -461,12 +485,23 @@ const PURCHASE_STATEMENT =
  * Câu hỏi (kết thúc "?", mang từ hỏi, hoặc kết thúc "không") không bao
  * giờ là thông tin giao hàng. Kiểm trên văn bản đã bỏ dấu. */
 const QUESTION_LINE =
-  /(\?\s*$|(khi nao|bao gio|the nao|lam sao|nhu the nao|tai sao|vi sao|co duoc|duoc khong|dung khong|phai khong|hay khong|co phai)|khong\??\s*$)/;
+  /(\?\s*$|(khi nao|bao gio|bao nhieu|the nao|lam sao|nhu the nao|tai sao|vi sao|co duoc|duoc khong|dung khong|phai khong|hay khong|co phai)|khong\??\s*$)/;
 
 /** Câu TRỎ về địa chỉ cũ — không phải địa chỉ: "Theo địa chỉ đó mà gửi
  * nhé" (đơn #BV-DH-20261117-006) chỉ nhắc tới địa chỉ đã đưa trước đó,
  * bản thân câu không chứa thông tin giao hàng. */
 const REFERENCE_LINE = /(theo dia chi|dia chi cu|dia chi truoc)/;
+
+/** Cổng chung cho địa chỉ lấy qua NHÃN ("Địa chỉ:", "giao về..."): phần
+ * trích phải là địa chỉ thật — chặn câu hỏi / câu trỏ về địa chỉ cũ và
+ * bắt buộc có tín hiệu địa chỉ dương (vá 07/12, 3 ca câu-hỏi-thành-địa-chỉ
+ * TGDGD-DH-20261205-001 + BV-DH-20261205-002 + BV-DH-20261207-002). */
+function isLabeledAddressReal(text: string): boolean {
+  const stripped = stripVnDiacritics(text).toLowerCase();
+  if (QUESTION_LINE.test(stripped)) return false;
+  if (REFERENCE_LINE.test(stripped)) return false;
+  return hasPositiveAddressSignal(stripped);
+}
 
 /** Fallback địa chỉ (chủ shop chốt 15/11): đã có SĐT mà không trích được
  * địa chỉ theo mẫu thì ghi NGUYÊN CÂU của khách để team đọc và hỏi lại,
@@ -500,14 +535,7 @@ function extractRawAddressFallback(inbound: FlowMessage[]): string | null {
       // phải chứa tín hiệu địa chỉ thật (chữ số/số nhà, từ khóa địa danh,
       // hoặc tên tỉnh) — câu trò chuyện thuần như "Mình dùng bếp từ ạ"
       // không mang thông tin giao hàng, ghi vào chỉ tạo đơn địa chỉ rác.
-      const padded = ` ${stripped.replace(/\s+/g, " ")} `;
-      const hasAddressSignal =
-        hasHouseNumberSignal(stripped) ||
-        /(thon|xom|ngo|hem|ap|khu|khoi|duong|pho|xa|phuong|huyen|quan|tinh|thanh pho|chung cu|toa nha|so nha|tdp|to dan pho|kdt|kcn|gan cho|gan truong|gan cau|benh vien|truong hoc|sieu thi|cong vien|nga ba|nga tu|doi dien|ke ben|cua lo)/.test(
-          stripped
-        ) ||
-        VN_PROVINCES.some((p) => padded.includes(` ${p} `));
-      if (!hasAddressSignal) continue;
+      if (!hasPositiveAddressSignal(stripped)) continue;
       return clean;
     }
   }
