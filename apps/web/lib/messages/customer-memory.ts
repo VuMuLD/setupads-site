@@ -257,6 +257,25 @@ const ADDRESS_ANCHOR =
 const LANDMARK_BEFORE_ANCHOR =
   /\b(quan|cau|truong|shop|showroom|homestay|salon|spa|garage|karaoke|cong ty|benh vien|khach san|nha hang|cua hang|cua lo|sieu thi|trung tam|chung cu|nha tho|ben xe|san bay|uy ban|cong an|buu dien|ky tuc xa|co quan|tru so|dai ly|cong vien|tram y te|phong kham|nha nghi|nga ba|nga tu|lo\s*[A-Za-z]?\d+|can\s*[A-Za-z]?\d+|cho(?!\s+(em|anh|chi|minh|toi|xin|hoi)))\b/;
 
+/** Vi tri bat dau cua mau so nha + ten duong trong phan truoc moc dia chi
+ * (va 09/12, don BV-DH-20261209-007): "196/ phan dinh phung",
+ * "12/3 Nguyen Trai", "29/5 Le Loi" — khach ghi ten duong ma khong ghi chu
+ * "duong". Tra ve index trong chuoi da bo dau (stripVnDiacritics anh xa
+ * 1:1 ky tu nen index dung duoc cho chuoi goc), hoac -1 neu khong co.
+ * Chi nhan khi sau dau / hoac - la ten duong (tu chu >=2 ky tu, khong phai
+ * tu so luong "bo/mon/cai/sp") — "304 / bo cai phai khong em" khong lot. */
+function houseNumberStreetStart(stripped: string): number {
+  const re = /\d+\s*[/\-]\s*(?:\d+\s*[/\-]?\s*)?([a-z]{2,})/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(stripped)) !== null) {
+    const word = m[1];
+    if (word === "bo" || word === "mon" || word === "cai" || word === "sp") continue;
+    return m.index;
+  }
+  return -1;
+}
+
+
 function trimToAddressAnchor(line: string): string {
   const m = line.match(ADDRESS_ANCHOR);
   if (m && m.index && m.index > 0) {
@@ -268,6 +287,11 @@ function trimToAddressAnchor(line: string): string {
     if (LANDMARK_BEFORE_ANCHOR.test(strippedBefore)) return line.trim();
     if (/^\s*\d+[A-Za-z]?(?:\s*[\/,\-]\s*\d+[A-Za-z]?)?\s*$/.test(before))
       return line.trim();
+    // So nha + ten duong khong ghi chu "duong" (va 09/12, don BV-DH-20261209-007):
+    // "196/ phan dinh phung phuong..." — phan truoc moc co so nha dang
+    // "so / ..." kem ten duong thi LA dia chi: giu tu so nha tro di.
+    const hnIdx = houseNumberStreetStart(strippedBefore);
+    if (hnIdx >= 0) return line.slice(hnIdx).trim();
     return line
       .slice(m.index)
       .replace(/^số nhà (chị|anh|em|tôi|mình)\s+/i, "số nhà ")
@@ -347,7 +371,7 @@ function extractInlineAddress(line: string): string | null {
   if (!(groups >= 2 || (groups >= 1 && hasProvince))) return null;
   const m = line.match(ADDRESS_ANCHOR);
   if (!m || m.index === undefined) return null;
-  let sub = line.slice(m.index).trim();
+  let sub = trimToAddressAnchor(line).trim();
   sub = sub
     .replace(/^(địa\s*chỉ|địa\s*chi|dia\s*chỉ|dia\s*chi|[đd]c|addr)\s*:?\s*/i, "")
     .trim();

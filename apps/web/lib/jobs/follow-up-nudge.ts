@@ -3,6 +3,10 @@ import { prisma } from "@/lib/prisma";
 import { generateMessageAdvice } from "@/lib/ai/message-advisor";
 import { sendConversationReply } from "@/lib/messages/send-page-reply";
 import { isFacebookAppRateLimited } from "@/lib/facebook/rate-limit";
+import {
+  isRecipientUnreachableError,
+  prevNudgeProducedNoMessage,
+} from "@/lib/messages/follow-up-guards";
 import type { ConsultingStage } from "@/lib/messages/consulting-flow";
 
 /**
@@ -62,6 +66,20 @@ async function ensureNudgeTable() {
     );
   }
   tableReady = true;
+}
+
+async function recordNudgeStep(
+  conversationId: string,
+  anchorMessageId: string,
+  step: number
+) {
+  await prisma.$executeRawUnsafe(
+    "INSERT INTO page_conversation_nudges (id, conversation_id, anchor_message_id, step) VALUES (?, ?, ?, ?)",
+    randomUUID(),
+    conversationId,
+    anchorMessageId,
+    step
+  );
 }
 
 function normalizeText(text: string): string {
@@ -188,7 +206,14 @@ async function maybeNudge(
     const prev = sentSteps[sentSteps.length - 1];
     const prevAt = new Date(prev.nudged_at).getTime();
     const delta = last.sentAt.getTime() - prevAt;
-    if (delta < -5 * 60 * 1000 || delta > 60_000) return false;
+    // Buoc truoc da ghi nhung gui loi 551 nen khong co tin shop moi:
+    // tin cuoi van la tin cu (cu hon luc ghi buoc > 5 phut) → bo qua
+    // kiem tra delta, chi con kiem tra im lang. Giu nguyen nhip 4 cham.
+    if (
+      !prevNudgeProducedNoMessage(last.sentAt.getTime(), prevAt) &&
+      (delta < -5 * 60 * 1000 || delta > 60_000)
+    )
+      return false;
   }
 
   // Giờ yên tĩnh (giờ Sài Gòn)
@@ -222,20 +247,27 @@ async function maybeNudge(
   // Chống lặp: tin chăm sóc trùng y hệt tin shop vừa gửi thì bỏ qua
   if (normalizeText(text) === normalizeText(last.text)) return false;
 
-  await sendConversationReply({
-    conversationId: conv.id,
-    userId: page.facebookAccount.userId,
-    text,
-    stripCustomerName: true,
-  });
+  try {
+    await sendConversationReply({
+      conversationId: conv.id,
+      userId: page.facebookAccount.userId,
+      text,
+      stripCustomerName: true,
+    });
+  } catch (err) {
+    if (isRecipientUnreachableError(err)) {
+      // Khach khong lien lac duoc (551): ghi nhan buoc nay da thu de
+      // may quet khong thu lai cung buoc mai — du 4 buoc thi dung han.
+      await recordNudgeStep(conv.id, lastInbound.id, nextStep);
+      console.log(
+        `[follow-up] Khach ${conv.participantName || conv.id} khong lien lac duoc (551) — ghi buoc ${nextStep}/4, dung thu lai buoc nay`
+      );
+      return false;
+    }
+    throw err;
+  }
 
-  await prisma.$executeRawUnsafe(
-    "INSERT INTO page_conversation_nudges (id, conversation_id, anchor_message_id, step) VALUES (?, ?, ?, ?)",
-    randomUUID(),
-    conv.id,
-    lastInbound.id,
-    nextStep
-  );
+  await recordNudgeStep(conv.id, lastInbound.id, nextStep);
 
   console.log(
     `[follow-up] Đã chăm sóc bước ${nextStep}/4 khách ${conv.participantName || conv.id} (page ${page.id})`
