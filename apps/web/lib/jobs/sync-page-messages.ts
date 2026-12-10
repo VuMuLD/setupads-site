@@ -18,8 +18,16 @@ import {
   FLOOR_HOLD_REPLY,
   normalizeProductName,
 } from "@/lib/messages/price-floor-guard";
+import { sanitizeFalseConfirmation } from "@/lib/messages/false-confirmation-guard";
 import { learnAfterAiReply } from "@/lib/ai/customer-learning";
 import { captureOrderFromConversation } from "@/lib/messages/orders";
+import { isAddressFragment } from "@/lib/messages/customer-memory";
+import {
+  pickSettledAddressTargets,
+  SETTLE_ADDRESS_MS,
+  SETTLE_SWEEP_MAX_MESSAGES,
+  SETTLE_SWEEP_WINDOW_MS,
+} from "@/lib/messages/settle-address";
 import {
   isRawJsonReply,
   resolveCustomerPhotoUrls,
@@ -277,6 +285,21 @@ async function autoReplyToInbound(
     return false;
   }
 
+  // VÁ ĐỢI-GỘP ĐỊA CHỈ — PHẦN 1 (chủ shop duyệt 10/12): khách gửi địa chỉ
+  // từng mảnh thì đợi gom đủ mảnh rồi mới trả 1 lần. Tin mảnh địa chỉ còn
+  // "non" (< 45 giây tuổi) thì bỏ qua lượt này KHÔNG đánh dấu đã trả — vòng
+  // quét lại trong cron 1 phút sẽ nhặt lại khi đủ tuổi. Lượt tư vấn (hỏi
+  // giá/bếp/size/ship/câu hỏi chung) không phải mảnh địa chỉ nên trả ngay.
+  if (
+    isAddressFragment(message.text) &&
+    Date.now() - message.sentAt.getTime() < SETTLE_ADDRESS_MS
+  ) {
+    console.info(
+      `[syncPageMessages] Đợi-gộp địa chỉ: giữ tin ${message.id} (hội thoại ${conversationId}) — mảnh mới ${Math.round((Date.now() - message.sentAt.getTime()) / 1000)}s, chờ đủ ${SETTLE_ADDRESS_MS / 1000}s`
+    );
+    return false;
+  }
+
   // Đã chốt đơn + tin chỉ là đính kèm không chữ → im lặng, không pitch nữa
   const inboundText = (msgRow?.text || message.text || "").trim();
   if (
@@ -360,6 +383,16 @@ async function autoReplyToInbound(
       advice.reply = FLOOR_HOLD_REPLY;
     }
     advice.reply = normalizeProductName(advice.reply);
+    // Chặn câu xác nhận sớm (vá 10/12): AI vẫn lọt biến thể "đã lưu
+    // LẠI địa chỉ" dù prompt đã cấm — chặn cứng ở code, bỏ đúng dòng
+    // chứa câu cấm, giữ phần còn lại.
+    const cleanedReply = sanitizeFalseConfirmation(advice.reply);
+    if (cleanedReply !== advice.reply) {
+      console.error(
+        `[syncPageMessages] Chặn câu xác nhận sớm cho tin ${message.id} (hội thoại ${conversationId}): ${advice.reply.slice(0, 160)}`
+      );
+      advice.reply = cleanedReply;
+    }
   }
 
   // Chặn JSON thô (vá 15/11): đặt TRƯỚC khi đánh dấu đã trả lời để lượt sync
@@ -479,6 +512,75 @@ async function autoReplyToInbound(
   void learnAfterAiReply(conversationId, advice.nextStage || advice.consultingStage || "");
 
   return true;
+}
+
+/** Vòng quét đợi-gộp địa chỉ (chạy trong cron 1 phút, sau sync thường):
+ * nhặt tin mảnh địa chỉ đã lắng (đủ 45 giây tuổi, trong 30 phút gần
+ * nhất, chưa có OUTBOUND sau nó) rồi cho chạy autoReplyToInbound như
+ * bình thường — lúc này đã gom đủ mảnh nên chỉ trả 1 lần. Các chốt chặn
+ * trong autoReplyToInbound (đã có OUTBOUND mới hơn, có tin mới hơn chưa
+ * trả, đã có đơn hoàn chỉnh) vẫn giữ nguyên; lỗi 1 hội thoại không dừng
+ * các hội thoại khác. */
+export async function sweepSettledAddressReplies(
+  pageId: string,
+  userId: string
+): Promise<{ checked: number; replied: number }> {
+  const page = await prisma.page.findUnique({
+    where: { id: pageId },
+    select: { id: true, autoAiEnabled: true },
+  });
+  if (!page || !page.autoAiEnabled) return { checked: 0, replied: 0 };
+  const nowMs = Date.now();
+  const rows = await prisma.pageMessage.findMany({
+    where: {
+      conversation: { pageId },
+      sentAt: { gte: new Date(nowMs - SETTLE_SWEEP_WINDOW_MS) },
+    },
+    select: {
+      id: true,
+      conversationId: true,
+      direction: true,
+      text: true,
+      sentAt: true,
+      aiSuggestedReply: true,
+    },
+    orderBy: { sentAt: "desc" },
+    take: SETTLE_SWEEP_MAX_MESSAGES,
+  });
+  const targets = pickSettledAddressTargets(rows, nowMs);
+  let replied = 0;
+  for (const t of targets) {
+    const existingOrder = await prisma.pageCustomerOrder.findFirst({
+      where: {
+        conversationId: t.conversationId,
+        status: { not: "cancelled" },
+        phone: { not: null },
+        address: { not: null },
+      },
+      select: { id: true },
+    });
+    if (existingOrder) continue;
+    try {
+      const sent = await autoReplyToInbound(
+        page,
+        t.conversationId,
+        { id: t.id, text: t.text, sentAt: t.sentAt },
+        userId
+      );
+      if (sent) replied++;
+    } catch (err) {
+      console.error(
+        `[syncPageMessages] Quét đợi-gộp lỗi hội thoại ${t.conversationId}:`,
+        err
+      );
+    }
+  }
+  if (targets.length > 0) {
+    console.info(
+      `[syncPageMessages] Quét đợi-gộp địa chỉ page ${pageId}: ${targets.length} hội thoại đủ tuổi, đã trả ${replied}`
+    );
+  }
+  return { checked: targets.length, replied };
 }
 
 export interface SyncPageMessagesOptions {

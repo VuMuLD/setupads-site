@@ -245,7 +245,7 @@ function looksLikeAddressLine(line: string): boolean {
  * mốc địa chỉ đầu tiên (số nhà/đường/phường...) trở đi, bỏ luôn đại
  * từ sở hữu sau "số nhà" (ca Kim Ngọc, đơn #DH-20261110-005). */
 const ADDRESS_ANCHOR =
-  /(số\s*nhà|so\s*nha|số\s*\d+|so\s*\d+|địa\s*chỉ|địa\s*chi|dia\s*chỉ|dia\s*chi|đường|duong|phố|pho|ngõ|ngo|hẻm|hem|thôn|thon|ấp|ap|xóm|xom|tổ\s*\d+|to\s*\d+|khu\s*phố|khu\s*pho|phường|phuong|xã|xa|quận|quan|huyện|huyen|tỉnh|tinh|thành\s*phố|thanh\s*pho|khối|khoi|tổ\s*dân\s*phố|to\s*dan\s*pho|\btdp\b)/i;
+  /(số\s*nhà|so\s*nha|số\s*\d+|so\s*\d+|địa\s*chỉ|địa\s*chi|dia\s*chỉ|dia\s*chi|đường|duong|phố|pho|ngõ|ngo|hẻm|hem|thôn|thon|ấp|ap|xóm|xom|tổ\s*\d+|to\s*\d+|khu\s*phố|khu\s*pho|phường|phuong|xã|xa|quận|quan|huyện|huyen|tỉnh|tinh|thành\s*phố|thanh\s*pho|khối|khoi|tổ\s*dân\s*phố|to\s*dan\s*pho|\btdp\b|\btp\b)/i;
 
 /** Từ khóa địa danh/cơ sở đứng TRƯỚC mốc địa chỉ — phần này LÀ địa chỉ,
  * không phải câu chuyện trò: "quán sông quê chân cầu ..." (đơn
@@ -286,6 +286,17 @@ function trimToAddressAnchor(line: string): string {
     const strippedBefore = stripVnDiacritics(before).toLowerCase();
     if (LANDMARK_BEFORE_ANCHOR.test(strippedBefore)) return line.trim();
     if (/^\s*\d+[A-Za-z]?(?:\s*[\/,\-]\s*\d+[A-Za-z]?)?\s*$/.test(before))
+      return line.trim();
+    // So nha + ten duong khong ghi chu "duong" (va 10/12, ca Thuy Le
+    // TGDGD-DH-20261210-001): "16 ho huan nghiep, Phuong..." — phan truoc
+    // moc bat dau bang so nha kem ten duong thi LA dia chi: giu tu so
+    // nha tro di. Loai tu so luong ("2 bo...") de khong giu nham.
+    const afterNumber = strippedBefore.replace(/^\s*\d{1,4}[a-z]?\s+/, "");
+    if (
+      afterNumber !== strippedBefore &&
+      /^[a-z]{2,}/.test(afterNumber) &&
+      !/^(bo|mon|cai|sp)\b/.test(afterNumber)
+    )
       return line.trim();
     // So nha + ten duong khong ghi chu "duong" (va 09/12, don BV-DH-20261209-007):
     // "196/ phan dinh phung phuong..." — phan truoc moc co so nha dang
@@ -566,6 +577,62 @@ function extractRawAddressFallback(inbound: FlowMessage[]): string | null {
   return null;
 }
 
+/** Gộp các mảnh địa chỉ khách gửi thành nhiều tin ngắn liên tiếp (vá
+ * 10/12, ca Thủy Lê TGDGD-DH-20261210-001: "16 hồ huân nghiệp" /
+ * "Phường mỷ an" / "Quận ngủ hành sơn" / "Tp đà nẳng" từng bị trích
+ * riêng lẻ nên đơn chỉ còn "Quận ngủ hành sơn"). Chỉ gộp các tin
+ * INBOUND liên tiếp (không có tin OUTBOUND xen giữa), mỗi tin là một
+ * mảnh địa chỉ (ngắn, giống dòng địa chỉ, không chứa SĐT), cách nhau
+ * ≤ 5 phút. Câu mặc cả/khiếu nại/câu hỏi không phải mảnh địa chỉ nên
+ * không bao giờ bị gộp (looksLikeAddressLine đã chặn). Chỉ dùng cho
+ * đường trích địa chỉ — SĐT/số lượng/sản phẩm vẫn trích từ danh sách
+ * gốc, không đổi. */
+const ADDRESS_FRAGMENT_MAX_CHARS = 80;
+const ADDRESS_FRAGMENT_MAX_GAP_MS = 5 * 60 * 1000;
+
+export function isAddressFragment(text: string): boolean {
+  const t = (text || "").trim();
+  if (t.length < 3 || t.length > ADDRESS_FRAGMENT_MAX_CHARS) return false;
+  if (extractPhone(t)) return false;
+  return looksLikeAddressLine(t);
+}
+
+export function mergeAddressFragments(messages: FlowMessage[]): FlowMessage[] {
+  const out: FlowMessage[] = [];
+  let run: FlowMessage[] = [];
+  const flush = () => {
+    if (run.length >= 2) {
+      const last = run[run.length - 1];
+      out.push({
+        direction: "INBOUND",
+        text: run.map((m) => m.text.trim()).join(", "),
+        sentAt: last.sentAt,
+      });
+    } else if (run.length === 1) {
+      out.push(run[0]);
+    }
+    run = [];
+  };
+  for (const m of messages) {
+    if (m.direction === "INBOUND" && isAddressFragment(m.text)) {
+      if (run.length > 0) {
+        const prev = run[run.length - 1];
+        const prevAt = prev.sentAt ? new Date(prev.sentAt).getTime() : 0;
+        const curAt = m.sentAt ? new Date(m.sentAt).getTime() : 0;
+        if (prevAt && curAt && curAt - prevAt > ADDRESS_FRAGMENT_MAX_GAP_MS) {
+          flush();
+        }
+      }
+      run.push(m);
+    } else {
+      flush();
+      out.push(m);
+    }
+  }
+  flush();
+  return out;
+}
+
 export function extractCustomerInfoFromMessages(
   messages: FlowMessage[],
   productNames?: string[]
@@ -574,9 +641,15 @@ export function extractCustomerInfoFromMessages(
   const allInbound = inbound.map((m) => m.text).join("\n");
 
   const phone = extractPhoneFromText(allInbound);
+  // Địa chỉ: gộp các mảnh địa chỉ gửi dồn trước khi trích (vá 10/12) —
+  // SĐT/số lượng/sản phẩm vẫn dùng danh sách gốc bên trên.
+  const addressInbound = mergeAddressFragments(messages).filter(
+    (m) => m.direction === "INBOUND"
+  );
+  const addressInboundText = addressInbound.map((m) => m.text).join("\n");
   const address =
-    extractAddressFromInbound(allInbound) ??
-    (phone ? extractRawAddressFallback(inbound) : null);
+    extractAddressFromInbound(addressInboundText) ??
+    (phone ? extractRawAddressFallback(addressInbound) : null);
   const sizeMatch = allInbound.match(SIZE_EXTRACT);
 
   const preferences: CustomerPreferences = {};

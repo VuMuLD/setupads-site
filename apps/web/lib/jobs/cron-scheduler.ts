@@ -2,7 +2,10 @@ import cron from "node-cron";
 import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/crypto/token-encryption";
 import { syncAdAccountData } from "@/lib/jobs/sync-data";
-import { syncPageMessages } from "@/lib/jobs/sync-page-messages";
+import {
+  sweepSettledAddressReplies,
+  syncPageMessages,
+} from "@/lib/jobs/sync-page-messages";
 import { runFollowUpNudges } from "@/lib/jobs/follow-up-nudge";
 import { runScheduledPosts } from "@/lib/jobs/post-scheduler";
 import { runLearningHarvest } from "@/lib/jobs/learning-harvest";
@@ -75,6 +78,7 @@ async function runPageMessageSync() {
     if (isFacebookAppRateLimited()) break;
     try {
       await syncPageMessages(page.id, page.facebookAccount.userId);
+      await sweepSettledAddressReplies(page.id, page.facebookAccount.userId);
       await new Promise((r) => setTimeout(r, 1500));
     } catch (err) {
       console.error(`[Cron] Page message sync failed ${page.id}:`, err);
